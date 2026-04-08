@@ -1,0 +1,61 @@
+// Add this method after createRenderTarget() in CD3D9Texture.cpp
+
+void CD3D9Texture::createCubeMapRenderTarget(const ECOLOR_FORMAT format)
+{
+	// Cube maps must be square and power of two
+	u32 size = core::min_(TextureSize.Width, TextureSize.Height);
+	TextureSize.Width = TextureSize.Height = size;
+	
+	if(!Driver->queryFeature(EVDF_TEXTURE_NPOT))
+	{
+		TextureSize = TextureSize.getOptimalSize(true, true, true, Driver->Caps.MaxTextureWidth);
+	}
+
+	D3DFORMAT d3dformat = Driver->getD3DColorFormat();
+
+	if(ColorFormat == ECF_UNKNOWN)
+	{
+		ColorFormat = Driver->getColorFormat();
+		setPitch(d3dformat);
+
+		if(format != ECF_UNKNOWN)
+		{
+			ColorFormat = format;
+			d3dformat = Driver->getD3DFormatFromColorFormat(format);
+			setPitch(d3dformat);
+		}
+	}
+	else
+	{
+		d3dformat = Driver->getD3DFormatFromColorFormat(ColorFormat);
+	}
+
+	HRESULT hr = Device->CreateCubeTexture(
+		TextureSize.Width,
+		1, // mip levels
+		D3DUSAGE_RENDERTARGET,
+		d3dformat,
+		D3DPOOL_DEFAULT,
+		&CubeTexture,
+		NULL);
+
+	if (FAILED(hr))
+	{
+		if (D3DERR_INVALIDCALL == hr)
+			os::Printer::log("Could not create cube map render target", "Invalid Call");
+		else if (D3DERR_OUTOFVIDEOMEMORY == hr)
+			os::Printer::log("Could not create cube map render target", "Out of Video Memory");
+		else if (E_OUTOFMEMORY == hr)
+			os::Printer::log("Could not create cube map render target", "Out of Memory");
+		else
+			os::Printer::log("Could not create cube map render target");
+	}
+	else
+	{
+		os::Printer::log("Cube map render target created successfully");
+	}
+}
+
+// Add declaration in CD3D9Texture.h in private section:
+void createCubeMapRenderTarget(const ECOLOR_FORMAT format = ECF_UNKNOWN);
+

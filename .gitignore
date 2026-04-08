@@ -1,0 +1,10 @@
+*.old
+*.exe
+*.suo
+*.ncb
+*.user
+*.log
+*.tlog
+*.pdb
+*.recipe
+.vs

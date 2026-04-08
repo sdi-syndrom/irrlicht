@@ -1,0 +1,181 @@
+/*
+
+Um Cube-Map-Rendering für Punktlicht-Schatten in deine bestehende Pipeline zu integrieren, gehst du wie folgt vor:
+---
+1. View- und Projektionsmatrizen für jede Cube-Map-Seite berechnen
+Du hast bereits die Funktion getCubeMapViewMatrix(position, face) und die passende Projektionsmatrix (90 FOV, 1:1 Aspect Ratio) implementiert.
+---
+2. Für jede der 6 Cube-Map-Seiten rendern
+Du musst für jede Seite der Cube-Map:
++	Die View- und Projektionsmatrix setzen
++	Das Render-Target auf die entsprechende Cube-Map-Seite setzen
++	Die Szene aus dieser Sicht rendern
+
+	for (int face = 0; face < 6; ++face)
+	{
+		core::matrix4 view = getCubeMapViewMatrix(light.Position, face);
+		core::matrix4 proj = getProjectionMatrixByLightInfo(light); // CubeMap-Projektion
+
+		// 2. Render-Target auf die Cube-Map-Seite setzen
+		// (Annahme: setCubeMapFaceRenderTarget existiert oder muss implementiert werden)
+		Driver->setCubeMapFaceRenderTarget(cubeMapTexture, face);
+
+		// 3. Matrizen im Shader setzen
+		Driver->setTransform(ETS_VIEW, view);
+		Driver->setTransform(ETS_PROJECTION, proj);
+
+		// 4. Szene rendern (nur Geometrie, keine weiteren Lichter)
+		renderPipeline->processPipelineScenePass(true); // true = nur Geometrie
+	}
+
+3. Cube-Map-Render-Target verwalten
++	Erstelle eine Cube-Map-Textur als Render-Target (z.B. mit Direct3D: CreateCubeTexture).
++	Implementiere eine Methode wie setCubeMapFaceRenderTarget, die das Render-Target auf die jeweilige Seite der Cube-Map setzt.
+---
+4. Shader-Anpassung
++	Im Shader muss die Cube-Map als Shadow-Map-Sampler verwendet werden.
++	Die Weltposition wird im Shader in den Cube-Map-Raum transformiert und für den Shadow-Vergleich genutzt.
+---
+5. Integration in die Pipeline
++	Erweitere die Shadow-Map-Generierung für Punktlichter, sodass sie die 6 Render-Pässe für die Cube-Map durchläuft.
++	Stelle sicher, dass die Cube-Map als Shadow-Map an die Beleuchtungs-Shader übergeben wird.
+---
+6. Beispiel für Integration in Irrlicht-ähnlicher Umgebung
+	void renderPointLightShadowMap(const SLight& light, ITexture* cubeMap)
+	{
+		for (int face = 0; face < 6; ++face)
+		{
+			core::matrix4 view = getCubeMapViewMatrix(light.Position, face);
+			core::matrix4 proj = getProjectionMatrixByLightInfo(light);
+
+			Driver->setCubeMapFaceRenderTarget(cubeMap, face);
+			Driver->setTransform(ETS_VIEW, view);
+			Driver->setTransform(ETS_PROJECTION, proj);
+
+			renderPipeline->processPipelineScenePass(true);
+		}
+	}
+
+7. Wichtige Hinweise
++	Die Cube-Map muss als Render-Target-Textur erzeugt werden.
++	Die Szene wird für jede Seite mit der passenden View/Projection gerendert.
++	Die Lichtberechnung im Shader muss die Cube-Map korrekt abfragen.
+---
+Zusammengefasst:
+Du integrierst Cube-Map-Rendering, indem du für jede Seite der Cube-Map die Szene mit der passenden View/Projection in das jeweilige Render-Target renderst. 
+Die Pipeline bleibt gleich, du führst nur 6 Renderdurchläufe pro Punktlicht durch und verwaltest die Cube-Map als Shadow-Map-Textur.
+Wenn du konkrete Codebeispiele für das Setzen des Render-Targets oder die Shader-Anbindung brauchst, sag Bescheid!
+
+*/
+
+/*
+SHADER Benutzung
+Um die Cube-Map im Shader für die Schattenberechnung eines Punktlichts zu verwenden, gehst du wie folgt vor:
+---
+1. Cube-Map als Sampler im Shader deklarieren
+Im HLSL-Shader
+
+	// Cube-Map Shadow Sampler
+	textureCUBE shadowCubeMap;
+	samplerCUBE shadowCubeSampler = sampler_state
+	{
+		Texture = <shadowCubeMap>;
+		MinFilter = POINT;
+		MagFilter = POINT;
+		MipFilter = POINT;
+		AddressU = CLAMP;
+		AddressV = CLAMP;
+		AddressW = CLAMP;
+	};
+2. Weltposition in den Cube-Map-Raum transformieren
+Im Vertex-Shader oder Pixel-Shader:
+
+	// Transformiere die Weltposition in den Cube-Map-Raum
+	float3 cubeMapPos = input.worldPos - lightPosition; // lightPosition ist die Position des Punktlichts
+	cubeMapPos = normalize(cubeMapPos); // Normalisieren für den Cube-Map-Sampling
+
+
+3. Abstand berechnen und Schattenwert abfragen
++	Die Cube-Map speichert die Tiefe (Abstand) von der Lichtquelle zu jedem Fragment.
++	Du vergleichst den aktuellen Abstand mit dem gespeicherten Wert in der Cube-Map.
+
+	float currentDepth = length(lightToFrag);
+	float shadowMapDepth = texCUBE(shadowCubeSampler, lightToFrag).r; // .r, falls als R32F gespeichert
+
+	// Optional: Bias, um Self-Shadowing zu vermeiden
+	float bias = 0.01f;
+
+	// Schatten-Test
+	float shadow = currentDepth - bias > shadowMapDepth ? 0.0f : 1.0f;
+
+4. Schattenwert im Lighting verwenden
+Multipliziere das Licht nur, wenn shadow == 1.0:
+	// Beispiel für die Lichtberechnung
+	float3 lightColor = texCUBE(shadowCubeSampler, cubeMapPos).rgb * shadow;
+	float3 lighting = shadow * lightColor * 
+
+5. Vertex-Shader: Weltposition weitergeben
+Stelle sicher, dass du die Weltposition an den Pixel-Shader weitergibst:
+
+	struct VS_OUTPUT
+	{
+		float4 position : SV_POSITION;
+		float3 worldPos : TEXCOORD0; // Weltposition für den Pixel-Shader
+		// ... andere Variablen
+	};
+
+6. Zusammengefasstes Beispiel (Pixel-Shader)
+
+	float4 PS_Main(VS_OUTPUT input) : SV_TARGET
+	{
+		// Weltposition des Fragments
+		float3 worldPos = input.worldPos;
+		// Transformiere in den Cube-Map-Raum
+		float3 lightToFrag = worldPos - lightPosition;
+		lightToFrag = normalize(lightToFrag);
+		// Abfrage der Cube-Map
+		float shadowMapDepth = texCUBE(shadowCubeSampler, lightToFrag).r;
+		// Berechnung des aktuellen Abstands
+		float currentDepth = length(lightToFrag);
+		// Optional: Bias, um Self-Shadowing zu vermeiden
+		float bias = 0.01f;
+		// Schatten-Test
+		float shadow = currentDepth - bias > shadowMapDepth ? 0.0f : 1.0f;
+		// Lichtfarbe berechnen
+		float3 lightColor = texCUBE(shadowCubeSampler, lightToFrag).rgb * shadow;
+		return float4(lightColor, 1.0f);
+	}
+
+Wichtige Hinweise
++	Die Cube-Map muss beim Shadow-Map-Rendern pro Face die Tiefe (Abstand) speichern.
++	Die Tiefe sollte linear gespeichert werden (nicht 0..1 nach Projektion, sondern tatsächlicher Abstand).
++	Der Vergleich erfolgt im Shader immer im Licht-Raum (Lichtposition als Ursprung).
+---
+Fazit:
+Im Shader wird die Cube-Map mit texCUBE abgetastet, 
+der Vektor von der Lichtquelle zum Fragment als Lookup verwendet und der aktuelle Abstand mit dem gespeicherten verglichen. 
+So erhältst du einen Schattenwert für omnidirektionale Punktlicht-Schatten.
+
+*/
+
+/*
++	Sechs View - Matrizen: Jeweils für + X, -X, +Y, -Y, +Z, -Z.
++	Target : Lichtposition plus Richtungsvektor.
++	Up - Vektor : Je nach Face unterschiedlich(siehe Tabelle).
++	buildCameraLookAtMatrixLH : Nutze diese Methode, um die Matrix zu erzeugen.
+
+Um die View - Matrizen für die sechs Seiten einer Cube - Map(für Punktlicht - Schatten) zu erstellen,
+benötigst du für jede Seite eine eigene View - Matrix, die jeweils in eine der sechs Achsenrichtungen zeigt.
+Die Kamera steht dabei immer im Mittelpunkt(der Lichtposition) und schaut in die jeweilige Richtung.
+Die Cube - Map wird dann mit diesen sechs View - Matrizen gerendert, um die Schatten zu erzeugen.
+Die sechs Richtungen und Up - Vektoren
+
+| Richtung | Target - Offset | Up - Vektor         |
+|--------- | --------------- | ----------------- - |
+| +X(right)| (1, 0, 0)       | (0, -1, 0)          |
+| -X(left) | (-1, 0, 0)      | (0, -1, 0)          |
+| +Y(up)   | (0, 1, 0)       | (0, 0, 1)           |
+| -Y(down) | (0, -1, 0)      | (0, 0, -1)          |
+| +Z(front)| (0, 0, 1)       | (0, -1, 0)          |
+| -Z(back) | (0, 0, -1)      | (0, -1, 0)          |
+*/
